@@ -45,10 +45,6 @@ const (
 	ModeNone          Mode = "none"
 	ModePasskey       Mode = "passkey"
 	ModeOpenIDConnect Mode = "openidconnect"
-
-	// ModePocketID is accepted for compatibility with older configurations.
-	// Deprecated: use ModeOpenIDConnect.
-	ModePocketID Mode = "pocketid"
 )
 
 var ErrProviderUnavailable = errors.New("authentication provider is not installed")

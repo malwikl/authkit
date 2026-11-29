@@ -42,7 +42,7 @@ rootMux.Handle("/", provider.Require(appMux)) // keep /auth/* outside the app ga
 appHandler := rootMux
 ```
 
-For OpenID Connect, use `ModeOpenIDConnect` and set `OIDCIssuer`, `OIDCClientID`, `OIDCSecret`, `OIDCRedirect`, `Origins`, and a bootstrap code. Register `https://app.example.org/auth/openidconnect/callback` with your issuer and use the same URL for `OIDCRedirect`. Existing configurations can continue to use `ModePocketID` and `/auth/pocketid/callback`. Passkey origins must be exact origins and the RP ID must match the public hostname.
+For OpenID Connect, use `ModeOpenIDConnect` and set `OIDCIssuer`, `OIDCClientID`, `OIDCSecret`, `OIDCRedirect`, `Origins`, and a bootstrap code. Register `https://app.example.org/auth/openidconnect/callback` with your issuer and use the same URL for `OIDCRedirect`. Passkey origins must be exact origins and the RP ID must match the public hostname.
 
 `UserFromContext` reads the authenticated user added by `Provider.Require`. `RequireRole(provider, handler, "admin")` and `HasRole(user, ...)` are small generic helpers. The built-in management API restricts account administration to `admin`; apps should add their own permission checks around their own routes.
 
@@ -54,6 +54,6 @@ The package's in-memory WebAuthn and OIDC ceremony state is short-lived and sing
 
 ## Installation
 
-Run `go get github.com/malwikl/authkit@v0.2.0` in your application and import `github.com/malwikl/authkit`.
+Run `go get github.com/malwikl/authkit@v0.3.0` in your application and import `github.com/malwikl/authkit`.
 
 During joint development, a local Go workspace can include both the application and AuthKit. CI can use `GOWORK=off` to verify that the application builds against the released module.

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -15,10 +14,7 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const (
-	openIDConnectCallbackPath  = "/auth/openidconnect/callback"
-	legacyPocketIDCallbackPath = "/auth/pocketid/callback"
-)
+const openIDConnectCallbackPath = "/auth/openidconnect/callback"
 
 type oidcFlow struct {
 	name       string
@@ -39,10 +35,7 @@ type openIDConnectProvider struct {
 	rate   map[string]rateWindow
 }
 
-func init() {
-	RegisterProvider(ModeOpenIDConnect, newOpenIDConnectProvider)
-	RegisterProvider(ModePocketID, newOpenIDConnectProvider)
-}
+func init() { RegisterProvider(ModeOpenIDConnect, newOpenIDConnectProvider) }
 
 func newOpenIDConnectProvider(config Config, store Store) (Provider, error) {
 	return newOpenIDConnect(PasskeyConfig{Config: config, SessionTTL: config.SessionTTL, InviteTTL: config.InviteTTL}, store)
@@ -94,8 +87,6 @@ func (p *openIDConnectProvider) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/me", p.me)
 	mux.HandleFunc("POST /auth/openidconnect/start", p.guard(p.start))
 	mux.HandleFunc("GET "+openIDConnectCallbackPath, p.callback)
-	mux.HandleFunc("POST /auth/pocketid/start", p.guard(p.start))
-	mux.HandleFunc("GET "+legacyPocketIDCallbackPath, p.callback)
 	mux.HandleFunc("POST /auth/logout", p.guard(p.logout))
 	mux.HandleFunc("POST /auth/invitations", p.guard(p.createInvitation))
 	mux.HandleFunc("GET /auth/users", p.guard(p.listUsers))
@@ -222,11 +213,7 @@ func (p *openIDConnectProvider) start(w http.ResponseWriter, r *http.Request) {
 	}
 	p.flows[state] = flow
 	p.mu.Unlock()
-	callbackPath := openIDConnectCallbackPath
-	if redirect, err := url.Parse(p.oauth.RedirectURL); err == nil && redirect.Path == legacyPocketIDCallbackPath {
-		callbackPath = legacyPocketIDCallbackPath
-	}
-	http.SetCookie(w, &http.Cookie{Name: "cookindex_oidc_state", Value: state, Path: callbackPath, HttpOnly: true, Secure: p.config.SecureCookies, SameSite: http.SameSiteLaxMode, MaxAge: int(defaultCeremonyTTL.Seconds())})
+	http.SetCookie(w, &http.Cookie{Name: "cookindex_oidc_state", Value: state, Path: openIDConnectCallbackPath, HttpOnly: true, Secure: p.config.SecureCookies, SameSite: http.SameSiteLaxMode, MaxAge: int(defaultCeremonyTTL.Seconds())})
 	url := p.oauth.AuthCodeURL(state, oauth2.SetAuthURLParam("nonce", nonce))
 	writeJSON(w, http.StatusOK, map[string]string{"url": url})
 }
@@ -238,7 +225,7 @@ func (p *openIDConnectProvider) callback(w http.ResponseWriter, r *http.Request)
 		http.Redirect(w, r, "/auth?error=state", http.StatusSeeOther)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "cookindex_oidc_state", Value: "", Path: r.URL.Path, HttpOnly: true, Secure: p.config.SecureCookies, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: "cookindex_oidc_state", Value: "", Path: openIDConnectCallbackPath, HttpOnly: true, Secure: p.config.SecureCookies, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	p.mu.Lock()
 	flow, ok := p.flows[state]
 	if ok {
