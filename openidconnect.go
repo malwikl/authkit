@@ -6,12 +6,18 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+)
+
+const (
+	openIDConnectCallbackPath  = "/auth/openidconnect/callback"
+	legacyPocketIDCallbackPath = "/auth/pocketid/callback"
 )
 
 type oidcFlow struct {
@@ -22,7 +28,7 @@ type oidcFlow struct {
 	expires    time.Time
 }
 
-type pocketIDProvider struct {
+type openIDConnectProvider struct {
 	config PasskeyConfig
 	store  Store
 	oidc   *oidc.Provider
@@ -33,15 +39,18 @@ type pocketIDProvider struct {
 	rate   map[string]rateWindow
 }
 
-func init() { RegisterProvider(ModePocketID, newPocketIDProvider) }
-
-func newPocketIDProvider(config Config, store Store) (Provider, error) {
-	return newPocketID(PasskeyConfig{Config: config, SessionTTL: config.SessionTTL, InviteTTL: config.InviteTTL}, store)
+func init() {
+	RegisterProvider(ModeOpenIDConnect, newOpenIDConnectProvider)
+	RegisterProvider(ModePocketID, newOpenIDConnectProvider)
 }
 
-func newPocketID(config PasskeyConfig, store Store) (*pocketIDProvider, error) {
+func newOpenIDConnectProvider(config Config, store Store) (Provider, error) {
+	return newOpenIDConnect(PasskeyConfig{Config: config, SessionTTL: config.SessionTTL, InviteTTL: config.InviteTTL}, store)
+}
+
+func newOpenIDConnect(config PasskeyConfig, store Store) (*openIDConnectProvider, error) {
 	if config.OIDCIssuer == "" || config.OIDCClientID == "" || config.OIDCSecret == "" || config.OIDCRedirect == "" {
-		return nil, errors.New("authkit: PocketID requires issuer, client ID, client secret, and redirect URL")
+		return nil, errors.New("authkit: OpenID Connect requires issuer, client ID, client secret, and redirect URL")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -66,7 +75,7 @@ func newPocketID(config PasskeyConfig, store Store) (*pocketIDProvider, error) {
 	if config.InviteTTL <= 0 {
 		config.InviteTTL = 7 * 24 * time.Hour
 	}
-	return &pocketIDProvider{
+	return &openIDConnectProvider{
 		config: config, store: store, oidc: provider,
 		oauth: oauth2.Config{
 			ClientID: config.OIDCClientID, ClientSecret: config.OIDCSecret, RedirectURL: config.OIDCRedirect,
@@ -77,14 +86,16 @@ func newPocketID(config PasskeyConfig, store Store) (*pocketIDProvider, error) {
 	}, nil
 }
 
-func (p *pocketIDProvider) Mode() Mode { return ModePocketID }
+func (p *openIDConnectProvider) Mode() Mode { return ModeOpenIDConnect }
 
-func (p *pocketIDProvider) Handler() http.Handler {
+func (p *openIDConnectProvider) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /auth/status", p.status)
 	mux.HandleFunc("GET /auth/me", p.me)
+	mux.HandleFunc("POST /auth/openidconnect/start", p.guard(p.start))
+	mux.HandleFunc("GET "+openIDConnectCallbackPath, p.callback)
 	mux.HandleFunc("POST /auth/pocketid/start", p.guard(p.start))
-	mux.HandleFunc("GET /auth/pocketid/callback", p.callback)
+	mux.HandleFunc("GET "+legacyPocketIDCallbackPath, p.callback)
 	mux.HandleFunc("POST /auth/logout", p.guard(p.logout))
 	mux.HandleFunc("POST /auth/invitations", p.guard(p.createInvitation))
 	mux.HandleFunc("GET /auth/users", p.guard(p.listUsers))
@@ -93,16 +104,16 @@ func (p *pocketIDProvider) Handler() http.Handler {
 	return mux
 }
 
-func (p *pocketIDProvider) status(w http.ResponseWriter, r *http.Request) {
+func (p *openIDConnectProvider) status(w http.ResponseWriter, r *http.Request) {
 	count, err := p.store.CountUsers(r.Context())
 	if err != nil {
 		writeFailure(w, http.StatusInternalServerError, "Authentication storage is unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mode": ModePocketID, "firstUser": count == 0, "authenticated": p.hasSession(r)})
+	writeJSON(w, http.StatusOK, map[string]any{"mode": p.Mode(), "firstUser": count == 0, "authenticated": p.hasSession(r)})
 }
 
-func (p *pocketIDProvider) me(w http.ResponseWriter, r *http.Request) {
+func (p *openIDConnectProvider) me(w http.ResponseWriter, r *http.Request) {
 	user, err := p.User(r)
 	if err != nil || user == nil {
 		writeFailure(w, http.StatusUnauthorized, "Authentication required")
@@ -111,7 +122,7 @@ func (p *pocketIDProvider) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, publicUser(user))
 }
 
-func (p *pocketIDProvider) guard(next http.HandlerFunc) http.HandlerFunc {
+func (p *openIDConnectProvider) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		allowed := false
@@ -134,7 +145,7 @@ func (p *pocketIDProvider) guard(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (p *pocketIDProvider) allow(remoteAddr string) bool {
+func (p *openIDConnectProvider) allow(remoteAddr string) bool {
 	ip, _, err := net.SplitHostPort(remoteAddr)
 	if err == nil {
 		remoteAddr = ip
@@ -151,7 +162,7 @@ func (p *pocketIDProvider) allow(remoteAddr string) bool {
 	return window.count <= 30
 }
 
-func (p *pocketIDProvider) start(w http.ResponseWriter, r *http.Request) {
+func (p *openIDConnectProvider) start(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Code string `json:"code"`
 		Name string `json:"name"`
@@ -189,12 +200,12 @@ func (p *pocketIDProvider) start(w http.ResponseWriter, r *http.Request) {
 	}
 	state, err := randomSecret()
 	if err != nil {
-		writeFailure(w, http.StatusInternalServerError, "Could not start PocketID sign-in")
+		writeFailure(w, http.StatusInternalServerError, "Could not start OpenID Connect sign-in")
 		return
 	}
 	nonce, err := randomSecret()
 	if err != nil {
-		writeFailure(w, http.StatusInternalServerError, "Could not start PocketID sign-in")
+		writeFailure(w, http.StatusInternalServerError, "Could not start OpenID Connect sign-in")
 		return
 	}
 	flow.nonce = nonce
@@ -211,19 +222,23 @@ func (p *pocketIDProvider) start(w http.ResponseWriter, r *http.Request) {
 	}
 	p.flows[state] = flow
 	p.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "cookindex_oidc_state", Value: state, Path: "/auth/pocketid/callback", HttpOnly: true, Secure: p.config.SecureCookies, SameSite: http.SameSiteLaxMode, MaxAge: int(defaultCeremonyTTL.Seconds())})
+	callbackPath := openIDConnectCallbackPath
+	if redirect, err := url.Parse(p.oauth.RedirectURL); err == nil && redirect.Path == legacyPocketIDCallbackPath {
+		callbackPath = legacyPocketIDCallbackPath
+	}
+	http.SetCookie(w, &http.Cookie{Name: "cookindex_oidc_state", Value: state, Path: callbackPath, HttpOnly: true, Secure: p.config.SecureCookies, SameSite: http.SameSiteLaxMode, MaxAge: int(defaultCeremonyTTL.Seconds())})
 	url := p.oauth.AuthCodeURL(state, oauth2.SetAuthURLParam("nonce", nonce))
 	writeJSON(w, http.StatusOK, map[string]string{"url": url})
 }
 
-func (p *pocketIDProvider) callback(w http.ResponseWriter, r *http.Request) {
+func (p *openIDConnectProvider) callback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	stateCookie, cookieErr := r.Cookie("cookindex_oidc_state")
 	if cookieErr != nil || subtle.ConstantTimeCompare([]byte(stateCookie.Value), []byte(state)) != 1 {
 		http.Redirect(w, r, "/auth?error=state", http.StatusSeeOther)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "cookindex_oidc_state", Value: "", Path: "/auth/pocketid/callback", HttpOnly: true, Secure: p.config.SecureCookies, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: "cookindex_oidc_state", Value: "", Path: r.URL.Path, HttpOnly: true, Secure: p.config.SecureCookies, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	p.mu.Lock()
 	flow, ok := p.flows[state]
 	if ok {
@@ -266,6 +281,7 @@ func (p *pocketIDProvider) callback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/auth?error=verification", http.StatusSeeOther)
 		return
 	}
+	// Preserve issuer keys written by earlier releases so users keep their linked accounts.
 	identityProvider := "pocketid:" + strings.TrimSuffix(p.config.OIDCIssuer, "/")
 	user, err := p.store.UserByIdentity(ctx, identityProvider, claims.Subject)
 	if err != nil {
@@ -318,7 +334,7 @@ func (p *pocketIDProvider) callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-func (p *pocketIDProvider) User(r *http.Request) (*User, error) {
+func (p *openIDConnectProvider) User(r *http.Request) (*User, error) {
 	cookie, err := r.Cookie(p.config.CookieName)
 	if err != nil || cookie.Value == "" {
 		return nil, nil
@@ -326,7 +342,7 @@ func (p *pocketIDProvider) User(r *http.Request) (*User, error) {
 	return p.store.UserForSession(r.Context(), HashSecret(cookie.Value))
 }
 
-func (p *pocketIDProvider) Require(next http.Handler) http.Handler {
+func (p *openIDConnectProvider) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, err := p.User(r)
 		if err != nil {
@@ -345,7 +361,7 @@ func (p *pocketIDProvider) Require(next http.Handler) http.Handler {
 	})
 }
 
-func (p *pocketIDProvider) createSession(ctx context.Context, w http.ResponseWriter, userID string) error {
+func (p *openIDConnectProvider) createSession(ctx context.Context, w http.ResponseWriter, userID string) error {
 	token, err := randomSecret()
 	if err != nil {
 		return err
@@ -358,12 +374,12 @@ func (p *pocketIDProvider) createSession(ctx context.Context, w http.ResponseWri
 	return nil
 }
 
-func (p *pocketIDProvider) hasSession(r *http.Request) bool {
+func (p *openIDConnectProvider) hasSession(r *http.Request) bool {
 	user, err := p.User(r)
 	return err == nil && user != nil
 }
 
-func (p *pocketIDProvider) logout(w http.ResponseWriter, r *http.Request) {
+func (p *openIDConnectProvider) logout(w http.ResponseWriter, r *http.Request) {
 	cookie, err := r.Cookie(p.config.CookieName)
 	if err == nil && cookie.Value != "" {
 		if err := p.store.DeleteSession(r.Context(), HashSecret(cookie.Value)); err != nil {
@@ -375,7 +391,7 @@ func (p *pocketIDProvider) logout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (p *pocketIDProvider) createInvitation(w http.ResponseWriter, r *http.Request) {
+func (p *openIDConnectProvider) createInvitation(w http.ResponseWriter, r *http.Request) {
 	user, err := p.User(r)
 	if err != nil || user == nil || user.Role != "admin" {
 		writeFailure(w, http.StatusForbidden, "Administrator access is required")
@@ -413,7 +429,7 @@ func (p *pocketIDProvider) createInvitation(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusCreated, map[string]any{"code": code, "name": input.Name, "expiresAt": expires})
 }
 
-func (p *pocketIDProvider) listUsers(w http.ResponseWriter, r *http.Request) {
+func (p *openIDConnectProvider) listUsers(w http.ResponseWriter, r *http.Request) {
 	user, err := p.User(r)
 	if err != nil || user == nil || user.Role != "admin" {
 		writeFailure(w, http.StatusForbidden, "Administrator access is required")
@@ -431,7 +447,7 @@ func (p *pocketIDProvider) listUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, public)
 }
 
-func (p *pocketIDProvider) setUserRole(w http.ResponseWriter, r *http.Request) {
+func (p *openIDConnectProvider) setUserRole(w http.ResponseWriter, r *http.Request) {
 	current, err := p.User(r)
 	if err != nil || current == nil || current.Role != "admin" {
 		writeFailure(w, http.StatusForbidden, "Administrator access is required")
@@ -454,7 +470,7 @@ func (p *pocketIDProvider) setUserRole(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (p *pocketIDProvider) deleteUser(w http.ResponseWriter, r *http.Request) {
+func (p *openIDConnectProvider) deleteUser(w http.ResponseWriter, r *http.Request) {
 	current, err := p.User(r)
 	if err != nil || current == nil || current.Role != "admin" {
 		writeFailure(w, http.StatusForbidden, "Administrator access is required")

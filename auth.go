@@ -42,8 +42,12 @@ func RequireRole(provider Provider, next http.Handler, roles ...string) http.Han
 type Mode string
 
 const (
-	ModeNone     Mode = "none"
-	ModePasskey  Mode = "passkey"
+	ModeNone          Mode = "none"
+	ModePasskey       Mode = "passkey"
+	ModeOpenIDConnect Mode = "openidconnect"
+
+	// ModePocketID is accepted for compatibility with older configurations.
+	// Deprecated: use ModeOpenIDConnect.
 	ModePocketID Mode = "pocketid"
 )
 

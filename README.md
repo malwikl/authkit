@@ -4,7 +4,7 @@
 
 - `none`: no sign-in gate.
 - `passkey`: integrated WebAuthn registration and sign-in.
-- `pocketid`: OpenID Connect sign-in against a PocketID issuer.
+- `openidconnect`: OpenID Connect sign-in against a configured issuer, such as Pocket ID.
 
 It also provides first-user bootstrap, single-use invitation codes, sessions, admin/member account roles, an HTTP API, and a reference sign-in and account UI. The UI can be branded with `UIConfig` or replaced completely. The provider API and `Store` interface are the stable integration boundary; recipe permissions and domain-specific roles remain the consuming app's responsibility.
 
@@ -42,18 +42,18 @@ rootMux.Handle("/", provider.Require(appMux)) // keep /auth/* outside the app ga
 appHandler := rootMux
 ```
 
-For PocketID, use `ModePocketID` and set `OIDCIssuer`, `OIDCClientID`, `OIDCSecret`, `OIDCRedirect`, `Origins`, and a bootstrap code. The redirect URL must match the OIDC client configuration. Passkey origins must be exact origins and the RP ID must match the public hostname.
+For OpenID Connect, use `ModeOpenIDConnect` and set `OIDCIssuer`, `OIDCClientID`, `OIDCSecret`, `OIDCRedirect`, `Origins`, and a bootstrap code. Register `https://app.example.org/auth/openidconnect/callback` with your issuer and use the same URL for `OIDCRedirect`. Existing configurations can continue to use `ModePocketID` and `/auth/pocketid/callback`. Passkey origins must be exact origins and the RP ID must match the public hostname.
 
 `UserFromContext` reads the authenticated user added by `Provider.Require`. `RequireRole(provider, handler, "admin")` and `HasRole(user, ...)` are small generic helpers. The built-in management API restricts account administration to `admin`; apps should add their own permission checks around their own routes.
 
 ## API and UI customization
 
-Mount `provider.Handler()` under `/auth/`. The built-in endpoints expose status, passkey or PocketID flows, logout, current user, invitation creation, and user administration. `UIHandler` is a functional reference UI that calls this API; use it as-is for basic applications, customize its branding, or write an app-specific frontend that calls the same endpoints. It deliberately contains no application navigation or domain-specific permission assumptions.
+Mount `provider.Handler()` under `/auth/`. The built-in endpoints expose status, passkey or OpenID Connect flows, logout, current user, invitation creation, and user administration. `UIHandler` is a functional reference UI that calls this API; use it as-is for basic applications, customize its branding, or write an app-specific frontend that calls the same endpoints. It deliberately contains no application navigation or domain-specific permission assumptions.
 
-The package's in-memory WebAuthn and OIDC ceremony state is short-lived and single-process. Run one application instance behind the reverse proxy unless a future shared ceremony store is implemented. Passkey sessions default to 30 days; PocketID sessions default to 24 hours. These are local app sessions, so disabling an account at PocketID does not immediately revoke an existing application session. An administrator can revoke it by removing the local user. HTTPS is required for passkeys outside localhost. Keep secure cookies enabled on public deployments.
+The package's in-memory WebAuthn and OIDC ceremony state is short-lived and single-process. Run one application instance behind the reverse proxy unless a future shared ceremony store is implemented. Passkey sessions default to 30 days; OpenID Connect sessions default to 24 hours. These are local app sessions, so disabling an account at the issuer does not immediately revoke an existing application session. An administrator can revoke it by removing the local user. HTTPS is required for passkeys outside localhost. Keep secure cookies enabled on public deployments.
 
 ## Installation
 
-Run `go get github.com/malwikl/authkit@v0.1.0` in your application and import `github.com/malwikl/authkit`.
+Run `go get github.com/malwikl/authkit@v0.2.0` in your application and import `github.com/malwikl/authkit`.
 
 During joint development, a local Go workspace can include both the application and AuthKit. CI can use `GOWORK=off` to verify that the application builds against the released module.
