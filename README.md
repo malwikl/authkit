@@ -54,6 +54,6 @@ The package's in-memory WebAuthn and OIDC ceremony state is short-lived and sing
 
 ## Installation
 
-Run `go get github.com/malwikl/authkit@v0.3.0` in your application and import `github.com/malwikl/authkit`.
+Run `go get github.com/malwikl/authkit@v0.3.1` in your application and import `github.com/malwikl/authkit`.
 
 During joint development, a local Go workspace can include both the application and AuthKit. CI can use `GOWORK=off` to verify that the application builds against the released module.
