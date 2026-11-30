@@ -57,3 +57,9 @@ The package's in-memory WebAuthn and OIDC ceremony state is short-lived and sing
 Run `go get github.com/malwikl/authkit@v0.3.1` in your application and import `github.com/malwikl/authkit`.
 
 During joint development, a local Go workspace can include both the application and AuthKit. CI can use `GOWORK=off` to verify that the application builds against the released module.
+
+### Release vulnerability checks
+
+Run **Publish AuthKit release** from the `main` branch in GitHub Actions to test and scan the selected commit before creating the module tag. The automatic Grype gate blocks High and Critical vulnerabilities with a known fix. GitHub Actions retains the full report and a separate list of findings without a known fix.
+
+Review unpatched findings before releasing. To block a release on a known unpatched vulnerability, add its CVE or GHSA ID to the repository Actions variable `BLOCKED_UNPATCHED_CVES`. Use spaces or commas to separate multiple IDs.

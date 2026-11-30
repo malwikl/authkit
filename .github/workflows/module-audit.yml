@@ -1,0 +1,83 @@
+name: Go module vulnerability policy
+
+on:
+  workflow_call:
+    inputs:
+      release-gate:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        id: grype
+        with:
+          grype-version: v0.122.1
+      - name: Report all Go module vulnerabilities
+        shell: bash
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+          GOWORK: "off"
+        run: |
+          mkdir -p vulnerability-reports
+          go list -mod=readonly -m -json all | jq -s '
+            {
+              bomFormat: "CycloneDX",
+              specVersion: "1.5",
+              version: 1,
+              components: [
+                .[] | select(.Main != true)
+                | (.Replace // .) as $module
+                | select($module.Version != null)
+                | {
+                    type: "library",
+                    name: $module.Path,
+                    version: $module.Version,
+                    purl: ("pkg:golang/" + ($module.Path | split("/") | map(@uri) | join("/")) + "@" + ($module.Version | @uri))
+                  }
+              ]
+            }' > vulnerability-reports/modules.cdx.json
+          "$GRYPE" sbom:vulnerability-reports/modules.cdx.json -o json > vulnerability-reports/full.json
+          jq '.matches | map(select(.vulnerability.fix.state != "fixed"))' \
+            vulnerability-reports/full.json > vulnerability-reports/unpatched.json
+      - name: Retain vulnerability reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: grype-go-modules
+          path: vulnerability-reports/
+          if-no-files-found: error
+      - name: Flag findings for scheduled security notifications
+        if: github.event_name == 'schedule'
+        run: jq -e '.matches | length == 0' vulnerability-reports/full.json
+      - name: Block release on fixable High or Critical vulnerabilities
+        if: inputs.release-gate
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+        run: '"$GRYPE" sbom:vulnerability-reports/modules.cdx.json --only-fixed --fail-on high'
+      - name: Block release on designated unpatched advisories
+        if: inputs.release-gate && vars.BLOCKED_UNPATCHED_CVES != ''
+        env:
+          BLOCKED_UNPATCHED_CVES: ${{ vars.BLOCKED_UNPATCHED_CVES }}
+        run: |
+          jq -e --arg blocked "$BLOCKED_UNPATCHED_CVES" '
+            ($blocked | ascii_upcase | [splits("[,;[:space:]]+")]) as $ids
+            | [.matches[]
+               | select(.vulnerability.fix.state != "fixed")
+               | select(any([.vulnerability.id, .relatedVulnerabilities[]?.id][];
+                            . as $id | $ids | index($id)))]
+            | if length == 0 then true else
+                error("Release blocked by unpatched advisories: " + (map(.vulnerability.id) | unique | join(", ")))
+              end
+          ' "vulnerability-reports/full.json"
