@@ -1,0 +1,58 @@
+name: Publish AuthKit release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Stable Go module version, including the v prefix"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: authkit-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate release request
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$VERSION" =~ ^v[01]\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Run this workflow from main with a stable v0 or v1 Go module version."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test -mod=readonly ./...
+      - run: go vet -mod=readonly ./...
+
+  security:
+    needs: validate
+    uses: ./.github/workflows/module-audit.yml
+    with:
+      release-gate: true
+
+  publish:
+    needs: [validate, security]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish checked commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$VERSION" -f "sha=$GITHUB_SHA" --silent
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

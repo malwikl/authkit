@@ -30,3 +30,6 @@ jobs:
           CGO_ENABLED: "0"
           GOFLAGS: "-mod=readonly"
         run: govulncheck -scan module
+
+  module-vulnerabilities:
+    uses: ./.github/workflows/module-audit.yml
