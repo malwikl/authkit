@@ -50,7 +50,13 @@ const $=s=>document.querySelector(s), msg=(s='')=>$('#message').textContent=s;
 async function clearOfflineState(){if(navigator.serviceWorker?.controller){const channel=new MessageChannel();await new Promise(resolve=>{const timeout=setTimeout(resolve,1000);channel.port1.onmessage=()=>{clearTimeout(timeout);resolve()};navigator.serviceWorker.controller.postMessage({type:'clear'},[channel.port2])})}if('serviceWorker'in navigator){const regs=await navigator.serviceWorker.getRegistrations();await Promise.all(regs.map(r=>r.unregister()))}if('caches'in window)await Promise.all((await caches.keys()).map(k=>caches.delete(k)))}
 async function api(path,body,method){const r=await fetch(path,{method:method||(body?'POST':'GET'),headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const v=await r.json().catch(()=>({}));if(!r.ok)throw Error(v.error||'Request failed');return v}
 const decode=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));const encode=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
-function credentialOptions(o){if(o.challenge)o.challenge=decode(o.challenge);if(o.user?.id)o.user.id=decode(o.user.id);for(const x of o.excludeCredentials||[])x.id=decode(x.id);for(const x of o.allowCredentials||[])x.id=decode(x.id);return o}
+function credentialOptions({publicKey}){
+  publicKey.challenge=decode(publicKey.challenge);
+  if(publicKey.user)publicKey.user.id=decode(publicKey.user.id);
+  for(const credential of publicKey.excludeCredentials||[])credential.id=decode(credential.id);
+  for(const credential of publicKey.allowCredentials||[])credential.id=decode(credential.id);
+  return publicKey;
+}
 function credentialJSON(c){const response={clientDataJSON:encode(c.response.clientDataJSON)};if(c.response.attestationObject)response.attestationObject=encode(c.response.attestationObject);if(c.response.authenticatorData)response.authenticatorData=encode(c.response.authenticatorData);if(c.response.signature)response.signature=encode(c.response.signature);if(c.response.userHandle)response.userHandle=encode(c.response.userHandle);return {id:c.id,rawId:encode(c.rawId),type:c.type,response,clientExtensionResults:c.getClientExtensionResults()}}
 async function ceremony(begin,finish,body){const start=await api(begin,body);const credential=await navigator.credentials.create({publicKey:credentialOptions(start.options)});return api(finish,{ceremonyId:start.ceremonyId,response:credentialJSON(credential)})}
 async function login(){const start=await api('/auth/login/begin',{});const c=await navigator.credentials.get({publicKey:credentialOptions(start.options)});await api('/auth/login/finish',{ceremonyId:start.ceremonyId,response:credentialJSON(c)});location.href='/'}
