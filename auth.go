@@ -50,20 +50,28 @@ const (
 var ErrProviderUnavailable = errors.New("authentication provider is not installed")
 
 type Config struct {
-	Mode          Mode
-	DisplayName   string
-	RPID          string
-	Origins       []string
-	BootstrapCode string
-	CookieName    string
-	SecureCookies bool
-	OIDCIssuer    string
-	OIDCClientID  string
-	OIDCSecret    string
-	OIDCRedirect  string
-	CeremonyTTL   time.Duration
-	SessionTTL    time.Duration
-	InviteTTL     time.Duration
+	Mode               Mode
+	DisplayName        string
+	RPID               string
+	Origins            []string
+	BootstrapCode      string
+	CookieName         string
+	SecureCookies      bool
+	OIDCIssuer         string
+	OIDCClientID       string
+	OIDCSecret         string
+	OIDCRedirect       string
+	OIDCRequiredGroups []string
+	OIDCAccess         string
+	CeremonyTTL        time.Duration
+	SessionTTL         time.Duration
+	InviteTTL          time.Duration
+}
+
+// SetOIDCAccess configures the OpenID Connect enrollment mode and allowed groups.
+func (c *Config) SetOIDCAccess(mode string, groups []string) {
+	c.OIDCAccess = mode
+	c.OIDCRequiredGroups = groups
 }
 
 type Provider interface {

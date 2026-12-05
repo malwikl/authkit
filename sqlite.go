@@ -149,6 +149,30 @@ func (s *SQLiteStore) CreateFirstUser(ctx context.Context, user *User) error {
 	return tx.Commit()
 }
 
+// CreateOIDCUser enrolls a new OpenID Connect member after bootstrap.
+func (s *SQLiteStore) CreateOIDCUser(ctx context.Context, user *User) error {
+	if user == nil || user.Provider == "" || user.Subject == "" {
+		return errors.New("authkit: OpenID Connect identity required")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var initialized bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM auth_users)").Scan(&initialized); err != nil {
+		return err
+	}
+	if !initialized {
+		return errors.New("authkit: first-user setup is required")
+	}
+	user.Role = "member"
+	if err := insertUser(ctx, tx, user); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteStore) CreateInvitedUser(ctx context.Context, inviteHash string, user *User) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

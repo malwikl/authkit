@@ -48,6 +48,10 @@ For OpenID Connect, use `ModeOpenIDConnect` and set `OIDCIssuer`, `OIDCClientID`
 
 ## API and UI customization
 
+Set `OIDCAccess` to `invite` for administrator-controlled enrollment, `all` for automatic enrollment of users from the configured issuer, or `group` for automatic enrollment of users in one of the configured groups. An empty mode defaults to `invite`, or to `group` if `OIDCRequiredGroups` contains groups. Explicit `invite` mode can also require group membership. Automatic enrollment requires an `OIDCEnrollmentStore` such as `SQLiteStore`. The first administrator still uses the bootstrap code.
+
+When groups are configured, AuthKit requests the `groups` scope and requires an exact, case-sensitive match with any allowed group in the verified ID token. Group membership is checked before creating an account or session and is rechecked at each sign-in. The built-in UI supports English and German and uses the request’s `Accept-Language` header.
+
 Mount `provider.Handler()` under `/auth/`. The built-in endpoints expose status, passkey or OpenID Connect flows, logout, current user, invitation creation, and user administration. `UIHandler` is a functional reference UI that calls this API; use it as-is for basic applications, customize its branding, or write an app-specific frontend that calls the same endpoints. It deliberately contains no application navigation or domain-specific permission assumptions.
 
 The package's in-memory WebAuthn and OIDC ceremony state is short-lived and single-process. Run one application instance behind the reverse proxy unless a future shared ceremony store is implemented. Passkey sessions default to 30 days; OpenID Connect sessions default to 24 hours. These are local app sessions, so disabling an account at the issuer does not immediately revoke an existing application session. An administrator can revoke it by removing the local user. HTTPS is required for passkeys outside localhost. Keep secure cookies enabled on public deployments.

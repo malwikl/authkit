@@ -3,9 +3,11 @@ package authkit
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,15 +26,21 @@ type oidcFlow struct {
 	expires    time.Time
 }
 
+// OIDCEnrollmentStore supports automatic member enrollment for OpenID Connect.
+type OIDCEnrollmentStore interface {
+	CreateOIDCUser(context.Context, *User) error
+}
+
 type openIDConnectProvider struct {
-	config PasskeyConfig
-	store  Store
-	oidc   *oidc.Provider
-	oauth  oauth2.Config
-	verify *oidc.IDTokenVerifier
-	mu     sync.Mutex
-	flows  map[string]oidcFlow
-	rate   map[string]rateWindow
+	enrollment OIDCEnrollmentStore
+	config     PasskeyConfig
+	store      Store
+	oidc       *oidc.Provider
+	oauth      oauth2.Config
+	verify     *oidc.IDTokenVerifier
+	mu         sync.Mutex
+	flows      map[string]oidcFlow
+	rate       map[string]rateWindow
 }
 
 func init() { RegisterProvider(ModeOpenIDConnect, newOpenIDConnectProvider) }
@@ -44,6 +52,38 @@ func newOpenIDConnectProvider(config Config, store Store) (Provider, error) {
 func newOpenIDConnect(config PasskeyConfig, store Store) (*openIDConnectProvider, error) {
 	if config.OIDCIssuer == "" || config.OIDCClientID == "" || config.OIDCSecret == "" || config.OIDCRedirect == "" {
 		return nil, errors.New("authkit: OpenID Connect requires issuer, client ID, client secret, and redirect URL")
+	}
+	groups := slices.Clone(config.OIDCRequiredGroups)
+	for i, group := range groups {
+		groups[i] = strings.TrimSpace(group)
+	}
+	groups = slices.DeleteFunc(groups, func(group string) bool { return group == "" })
+	slices.Sort(groups)
+	config.OIDCRequiredGroups = slices.Compact(groups)
+	if config.OIDCAccess == "" {
+		config.OIDCAccess = "invite"
+		if len(config.OIDCRequiredGroups) != 0 {
+			config.OIDCAccess = "group"
+		}
+	}
+	var enrollment OIDCEnrollmentStore
+	switch config.OIDCAccess {
+	case "invite":
+		// An explicit invite policy can also require group membership.
+	case "all", "group":
+		if config.OIDCAccess == "group" && len(config.OIDCRequiredGroups) == 0 {
+			return nil, errors.New("authkit: OpenID Connect group access requires a group")
+		}
+		if config.OIDCAccess == "all" && len(config.OIDCRequiredGroups) != 0 {
+			return nil, errors.New("authkit: OpenID Connect all-user access conflicts with a required group")
+		}
+		var ok bool
+		enrollment, ok = store.(OIDCEnrollmentStore)
+		if !ok {
+			return nil, errors.New("authkit: automatic OpenID Connect enrollment requires an OIDCEnrollmentStore")
+		}
+	default:
+		return nil, errors.New("authkit: OpenID Connect access must be invite, all, or group")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -68,11 +108,15 @@ func newOpenIDConnect(config PasskeyConfig, store Store) (*openIDConnectProvider
 	if config.InviteTTL <= 0 {
 		config.InviteTTL = 7 * 24 * time.Hour
 	}
+	scopes := []string{oidc.ScopeOpenID, "profile", "email"}
+	if len(config.OIDCRequiredGroups) != 0 {
+		scopes = append(scopes, "groups")
+	}
 	return &openIDConnectProvider{
-		config: config, store: store, oidc: provider,
+		config: config, store: store, oidc: provider, enrollment: enrollment,
 		oauth: oauth2.Config{
 			ClientID: config.OIDCClientID, ClientSecret: config.OIDCSecret, RedirectURL: config.OIDCRedirect,
-			Endpoint: provider.Endpoint(), Scopes: []string{oidc.ScopeOpenID, "profile", "email"},
+			Endpoint: provider.Endpoint(), Scopes: scopes,
 		},
 		verify: provider.Verifier(&oidc.Config{ClientID: config.OIDCClientID}),
 		flows:  make(map[string]oidcFlow), rate: make(map[string]rateWindow),
@@ -101,7 +145,7 @@ func (p *openIDConnectProvider) status(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, http.StatusInternalServerError, "Authentication storage is unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mode": p.Mode(), "firstUser": count == 0, "authenticated": p.hasSession(r)})
+	writeJSON(w, http.StatusOK, map[string]any{"mode": p.Mode(), "firstUser": count == 0, "authenticated": p.hasSession(r), "invitationsDisabled": p.enrollment != nil})
 }
 
 func (p *openIDConnectProvider) me(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +219,7 @@ func (p *openIDConnectProvider) start(w http.ResponseWriter, r *http.Request) {
 		}
 		flow.name, flow.firstUser = input.Name, true
 	} else {
-		if input.Code != "" {
+		if p.enrollment == nil && input.Code != "" {
 			if len(input.Code) < 32 || len(input.Code) > 256 {
 				writeFailure(w, http.StatusForbidden, "Invitation is invalid or expired")
 				return
@@ -268,6 +312,10 @@ func (p *openIDConnectProvider) callback(w http.ResponseWriter, r *http.Request)
 		http.Redirect(w, r, "/auth?error=verification", http.StatusSeeOther)
 		return
 	}
+	if !oidcGroupAllowed(p.config.OIDCRequiredGroups, idToken.Claims) {
+		http.Redirect(w, r, "/auth?error=group", http.StatusSeeOther)
+		return
+	}
 	// Preserve issuer keys written by earlier releases so users keep their linked accounts.
 	identityProvider := "pocketid:" + strings.TrimSuffix(p.config.OIDCIssuer, "/")
 	user, err := p.store.UserByIdentity(ctx, identityProvider, claims.Subject)
@@ -276,7 +324,7 @@ func (p *openIDConnectProvider) callback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if user == nil {
-		if flow.inviteHash == "" {
+		if !flow.firstUser && p.enrollment == nil && flow.inviteHash == "" {
 			http.Redirect(w, r, "/auth?error=invitation", http.StatusSeeOther)
 			return
 		}
@@ -304,6 +352,14 @@ func (p *openIDConnectProvider) callback(w http.ResponseWriter, r *http.Request)
 		if flow.firstUser {
 			user.Role = "admin"
 			err = p.store.CreateFirstUser(ctx, user)
+		} else if p.enrollment != nil {
+			err = p.enrollment.CreateOIDCUser(ctx, user)
+			if err != nil {
+				// Another callback may have enrolled this identity concurrently.
+				if existing, lookupErr := p.store.UserByIdentity(ctx, identityProvider, claims.Subject); lookupErr == nil && existing != nil {
+					user, err = existing, nil
+				}
+			}
 		} else if flow.inviteHash != "" {
 			err = p.store.CreateInvitedUser(ctx, flow.inviteHash, user)
 		} else {
@@ -321,12 +377,30 @@ func (p *openIDConnectProvider) callback(w http.ResponseWriter, r *http.Request)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func oidcGroupAllowed(required []string, decodeClaims func(any) error) bool {
+	if len(required) == 0 {
+		return true
+	}
+	var membership struct {
+		Groups []string `json:"groups"`
+	}
+	if decodeClaims(&membership) != nil {
+		return false
+	}
+	for _, group := range required {
+		if slices.Contains(membership.Groups, group) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *openIDConnectProvider) User(r *http.Request) (*User, error) {
 	cookie, err := r.Cookie(p.config.CookieName)
 	if err != nil || cookie.Value == "" {
 		return nil, nil
 	}
-	return p.store.UserForSession(r.Context(), HashSecret(cookie.Value))
+	return p.store.UserForSession(r.Context(), p.sessionHash(cookie.Value))
 }
 
 func (p *openIDConnectProvider) Require(next http.Handler) http.Handler {
@@ -354,11 +428,20 @@ func (p *openIDConnectProvider) createSession(ctx context.Context, w http.Respon
 		return err
 	}
 	expires := time.Now().Add(p.config.SessionTTL)
-	if err := p.store.CreateSession(ctx, HashSecret(token), userID, expires); err != nil {
+	if err := p.store.CreateSession(ctx, p.sessionHash(token), userID, expires); err != nil {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{Name: p.config.CookieName, Value: token, Path: "/", HttpOnly: true, Secure: p.config.SecureCookies, SameSite: http.SameSiteLaxMode, Expires: expires, MaxAge: int(p.config.SessionTTL.Seconds())})
 	return nil
+}
+
+// Bind sessions to the group requirement under which the user signed in.
+func (p *openIDConnectProvider) sessionHash(token string) string {
+	if groups := p.config.OIDCRequiredGroups; len(groups) != 0 {
+		policy, _ := json.Marshal(groups)
+		return HashSecret("oidc-group:" + token + ":" + string(policy))
+	}
+	return HashSecret(token)
 }
 
 func (p *openIDConnectProvider) hasSession(r *http.Request) bool {
@@ -369,7 +452,7 @@ func (p *openIDConnectProvider) hasSession(r *http.Request) bool {
 func (p *openIDConnectProvider) logout(w http.ResponseWriter, r *http.Request) {
 	cookie, err := r.Cookie(p.config.CookieName)
 	if err == nil && cookie.Value != "" {
-		if err := p.store.DeleteSession(r.Context(), HashSecret(cookie.Value)); err != nil {
+		if err := p.store.DeleteSession(r.Context(), p.sessionHash(cookie.Value)); err != nil {
 			writeFailure(w, http.StatusInternalServerError, "Could not end session")
 			return
 		}
@@ -379,6 +462,10 @@ func (p *openIDConnectProvider) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *openIDConnectProvider) createInvitation(w http.ResponseWriter, r *http.Request) {
+	if p.enrollment != nil {
+		writeFailure(w, http.StatusForbidden, "Invitations are disabled")
+		return
+	}
 	user, err := p.User(r)
 	if err != nil || user == nil || user.Role != "admin" {
 		writeFailure(w, http.StatusForbidden, "Administrator access is required")
