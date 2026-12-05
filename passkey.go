@@ -87,7 +87,18 @@ func newPasskey(config PasskeyConfig, store Store) (*passkeyProvider, error) {
 	if config.InviteTTL <= 0 {
 		config.InviteTTL = defaultInviteTTL
 	}
-	wa, err := webauthn.New(&webauthn.Config{
+	wa, err := newWebAuthn(config.Config)
+	if err != nil {
+		return nil, err
+	}
+	return &passkeyProvider{
+		config: config, store: store, webAuthn: wa,
+		ceremonies: make(map[string]ceremony), rate: make(map[string]rateWindow),
+	}, nil
+}
+
+func newWebAuthn(config Config) (*webauthn.WebAuthn, error) {
+	return webauthn.New(&webauthn.Config{
 		RPID: config.RPID, RPDisplayName: config.DisplayName, RPOrigins: config.Origins,
 		AttestationPreference: protocol.PreferNoAttestation,
 		AuthenticatorSelection: protocol.AuthenticatorSelection{
@@ -100,13 +111,6 @@ func newPasskey(config PasskeyConfig, store Store) (*passkeyProvider, error) {
 			Registration: webauthn.TimeoutConfig{Enforce: true},
 		},
 	})
-	if err != nil {
-		return nil, err
-	}
-	return &passkeyProvider{
-		config: config, store: store, webAuthn: wa,
-		ceremonies: make(map[string]ceremony), rate: make(map[string]rateWindow),
-	}, nil
 }
 
 func (p *passkeyProvider) Mode() Mode { return ModePasskey }
@@ -125,6 +129,16 @@ func (p *passkeyProvider) Handler() http.Handler {
 	mux.HandleFunc("POST /auth/passkeys/begin", p.guard(p.beginAddPasskey))
 	mux.HandleFunc("POST /auth/passkeys/finish", p.guard(p.finishAddPasskey))
 	mux.HandleFunc("POST /auth/invitations", p.guard(p.createInvitation))
+	if lister, ok := p.store.(InvitationLister); ok {
+		mux.HandleFunc("GET /auth/invitations", p.guard(func(w http.ResponseWriter, r *http.Request) {
+			user, err := p.User(r)
+			if err != nil {
+				writeFailure(w, http.StatusInternalServerError, "Authentication storage is unavailable")
+				return
+			}
+			listActiveInvitations(w, r, user, lister)
+		}))
+	}
 	mux.HandleFunc("GET /auth/users", p.guard(p.listUsers))
 	mux.HandleFunc("PUT /auth/users/{id}/role", p.guard(p.setUserRole))
 	mux.HandleFunc("DELETE /auth/users/{id}", p.guard(p.deleteUser))
@@ -137,9 +151,10 @@ func (p *passkeyProvider) status(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, http.StatusInternalServerError, "Authentication storage is unavailable")
 		return
 	}
+	_, canListInvitations := p.store.(InvitationLister)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mode": ModePasskey, "firstUser": count == 0,
-		"authenticated": p.hasSession(r), "rpId": p.config.RPID,
+		"authenticated": p.hasSession(r), "canListInvitations": canListInvitations, "rpId": p.config.RPID,
 	})
 }
 
@@ -154,15 +169,7 @@ func (p *passkeyProvider) me(w http.ResponseWriter, r *http.Request) {
 
 func (p *passkeyProvider) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		allowed := false
-		for _, expected := range p.config.Origins {
-			if subtle.ConstantTimeCompare([]byte(origin), []byte(expected)) == 1 {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
+		if !authOriginAllowed(r, p.config.Origins) {
 			writeFailure(w, http.StatusForbidden, "Request origin is not allowed")
 			return
 		}

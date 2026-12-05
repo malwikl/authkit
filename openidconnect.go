@@ -19,11 +19,12 @@ import (
 const openIDConnectCallbackPath = "/auth/openidconnect/callback"
 
 type oidcFlow struct {
-	name       string
-	nonce      string
-	inviteHash string
-	firstUser  bool
-	expires    time.Time
+	name        string
+	nonce       string
+	inviteHash  string
+	firstUser   bool
+	linkAccount bool
+	expires     time.Time
 }
 
 // OIDCEnrollmentStore supports automatic member enrollment for OpenID Connect.
@@ -33,6 +34,7 @@ type OIDCEnrollmentStore interface {
 
 type openIDConnectProvider struct {
 	enrollment OIDCEnrollmentStore
+	linker     *oidcAccountLinker
 	config     PasskeyConfig
 	store      Store
 	oidc       *oidc.Provider
@@ -91,9 +93,8 @@ func newOpenIDConnect(config PasskeyConfig, store Store) (*openIDConnectProvider
 	if err != nil {
 		return nil, err
 	}
-	name := config.DisplayName
-	if name == "" {
-		name = "CookIndex"
+	if config.DisplayName == "" {
+		config.DisplayName = "CookIndex"
 	}
 	if config.CookieName == "" {
 		if config.SecureCookies {
@@ -112,8 +113,12 @@ func newOpenIDConnect(config PasskeyConfig, store Store) (*openIDConnectProvider
 	if len(config.OIDCRequiredGroups) != 0 {
 		scopes = append(scopes, "groups")
 	}
+	linker, err := newOIDCAccountLinker(config.Config, store)
+	if err != nil {
+		return nil, err
+	}
 	return &openIDConnectProvider{
-		config: config, store: store, oidc: provider, enrollment: enrollment,
+		config: config, store: store, oidc: provider, enrollment: enrollment, linker: linker,
 		oauth: oauth2.Config{
 			ClientID: config.OIDCClientID, ClientSecret: config.OIDCSecret, RedirectURL: config.OIDCRedirect,
 			Endpoint: provider.Endpoint(), Scopes: scopes,
@@ -131,8 +136,23 @@ func (p *openIDConnectProvider) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/me", p.me)
 	mux.HandleFunc("POST /auth/openidconnect/start", p.guard(p.start))
 	mux.HandleFunc("GET "+openIDConnectCallbackPath, p.callback)
+	if p.linker != nil {
+		mux.HandleFunc("POST "+oidcLinkPath+"/begin", p.guard(p.beginAccountLink))
+		mux.HandleFunc("POST "+oidcLinkPath+"/finish", p.guard(p.finishAccountLink))
+		mux.HandleFunc("POST "+oidcLinkPath+"/cancel", p.guard(p.cancelAccountLink))
+	}
 	mux.HandleFunc("POST /auth/logout", p.guard(p.logout))
 	mux.HandleFunc("POST /auth/invitations", p.guard(p.createInvitation))
+	if lister, ok := p.store.(InvitationLister); ok && p.enrollment == nil {
+		mux.HandleFunc("GET /auth/invitations", p.guard(func(w http.ResponseWriter, r *http.Request) {
+			user, err := p.User(r)
+			if err != nil {
+				writeFailure(w, http.StatusInternalServerError, "Authentication storage is unavailable")
+				return
+			}
+			listActiveInvitations(w, r, user, lister)
+		}))
+	}
 	mux.HandleFunc("GET /auth/users", p.guard(p.listUsers))
 	mux.HandleFunc("PUT /auth/users/{id}/role", p.guard(p.setUserRole))
 	mux.HandleFunc("DELETE /auth/users/{id}", p.guard(p.deleteUser))
@@ -145,7 +165,8 @@ func (p *openIDConnectProvider) status(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, http.StatusInternalServerError, "Authentication storage is unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mode": p.Mode(), "firstUser": count == 0, "authenticated": p.hasSession(r), "invitationsDisabled": p.enrollment != nil})
+	_, canListInvitations := p.store.(InvitationLister)
+	writeJSON(w, http.StatusOK, map[string]any{"mode": p.Mode(), "firstUser": count == 0, "authenticated": p.hasSession(r), "canListInvitations": canListInvitations, "invitationsDisabled": p.enrollment != nil, "canLinkAccount": p.linker != nil, "linkPending": p.hasPendingAccountLink(r)})
 }
 
 func (p *openIDConnectProvider) me(w http.ResponseWriter, r *http.Request) {
@@ -159,15 +180,7 @@ func (p *openIDConnectProvider) me(w http.ResponseWriter, r *http.Request) {
 
 func (p *openIDConnectProvider) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		allowed := false
-		for _, expected := range p.config.Origins {
-			if subtle.ConstantTimeCompare([]byte(origin), []byte(expected)) == 1 {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
+		if !authOriginAllowed(r, p.config.Origins) {
 			writeFailure(w, http.StatusForbidden, "Request origin is not allowed")
 			return
 		}
@@ -199,8 +212,9 @@ func (p *openIDConnectProvider) allow(remoteAddr string) bool {
 
 func (p *openIDConnectProvider) start(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Code string `json:"code"`
-		Name string `json:"name"`
+		Code        string `json:"code"`
+		Name        string `json:"name"`
+		LinkAccount bool   `json:"linkAccount"`
 	}
 	if !decodeJSON(w, r, &input) {
 		return
@@ -212,7 +226,13 @@ func (p *openIDConnectProvider) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flow := oidcFlow{expires: time.Now().Add(defaultCeremonyTTL)}
-	if count == 0 {
+	if input.LinkAccount {
+		if p.linker == nil || count == 0 {
+			writeFailure(w, http.StatusForbidden, "Passkey account linking is unavailable")
+			return
+		}
+		flow.linkAccount = true
+	} else if count == 0 {
 		if p.config.BootstrapCode == "" || !constantEqual(input.Code, p.config.BootstrapCode) || !validName(input.Name) {
 			writeFailure(w, http.StatusForbidden, "First-user setup code or name is invalid")
 			return
@@ -243,6 +263,7 @@ func (p *openIDConnectProvider) start(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, http.StatusInternalServerError, "Could not start OpenID Connect sign-in")
 		return
 	}
+	p.clearAccountLink(w, r)
 	flow.nonce = nonce
 	p.mu.Lock()
 	for key, value := range p.flows {
@@ -323,6 +344,18 @@ func (p *openIDConnectProvider) callback(w http.ResponseWriter, r *http.Request)
 		http.Redirect(w, r, "/auth?error=storage", http.StatusSeeOther)
 		return
 	}
+	if user == nil && flow.linkAccount {
+		expires := time.Now().Add(defaultCeremonyTTL)
+		if idToken.Expiry.Before(expires) {
+			expires = idToken.Expiry
+		}
+		if err := p.startAccountLink(w, identityProvider, claims.Subject, expires); err != nil {
+			http.Redirect(w, r, "/auth?error=link", http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/auth", http.StatusSeeOther)
+		return
+	}
 	if user == nil {
 		if !flow.firstUser && p.enrollment == nil && flow.inviteHash == "" {
 			http.Redirect(w, r, "/auth?error=invitation", http.StatusSeeOther)
@@ -374,7 +407,7 @@ func (p *openIDConnectProvider) callback(w http.ResponseWriter, r *http.Request)
 		http.Redirect(w, r, "/auth?error=storage", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, localReturnURL(p.config.ReturnURL), http.StatusSeeOther)
 }
 
 func oidcGroupAllowed(required []string, decodeClaims func(any) error) bool {
@@ -435,13 +468,13 @@ func (p *openIDConnectProvider) createSession(ctx context.Context, w http.Respon
 	return nil
 }
 
-// Bind sessions to the group requirement under which the user signed in.
+// Bind OpenID Connect sessions to their authentication mode and group policy.
 func (p *openIDConnectProvider) sessionHash(token string) string {
 	if groups := p.config.OIDCRequiredGroups; len(groups) != 0 {
 		policy, _ := json.Marshal(groups)
 		return HashSecret("oidc-group:" + token + ":" + string(policy))
 	}
-	return HashSecret(token)
+	return HashSecret("oidc:" + token)
 }
 
 func (p *openIDConnectProvider) hasSession(r *http.Request) bool {
@@ -450,6 +483,7 @@ func (p *openIDConnectProvider) hasSession(r *http.Request) bool {
 }
 
 func (p *openIDConnectProvider) logout(w http.ResponseWriter, r *http.Request) {
+	p.clearAccountLink(w, r)
 	cookie, err := r.Cookie(p.config.CookieName)
 	if err == nil && cookie.Value != "" {
 		if err := p.store.DeleteSession(r.Context(), p.sessionHash(cookie.Value)); err != nil {

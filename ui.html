@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{tr .Translations "Account and access"}} · {{.ApplicationName}}</title>
+<style>
+:root{color-scheme:light dark;--accent:{{.AccentColor}};--paper:#fbfaf7;--card:#fff;--ink:#242822;--sub:#555e53;--line:#dce1d8;--danger:#a33326;font:16px/1.5 system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{--accent:#a9d8b6;--paper:#151a16;--card:#202722;--ink:#f2f4ef;--sub:#c0cabf;--line:#445047;--danger:#ffad9e}}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink)}main{max-width:37rem;margin:clamp(1rem,8vh,5rem) auto;padding:0 1rem}
+header,.row,.actions{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:1rem}
+header strong{letter-spacing:.015em}a{color:inherit;text-underline-offset:.2em}
+.card{background:var(--card);border:1px solid var(--line);border-radius:1rem;padding:clamp(1.25rem,5vw,2.25rem)}
+h1,h2,p{margin:0 0 1rem}h1{font-size:clamp(1.55rem,4vw,2.1rem);line-height:1.15}h2{font-size:1.15rem}p,.muted,label{color:var(--sub)}
+button,input,select{font:inherit;border:1px solid var(--line);border-radius:.5rem;padding:.65rem .8rem;background:var(--card);color:var(--ink)}
+button{cursor:pointer;min-height:44px}button.primary{background:var(--accent);border-color:var(--accent);color:white}button:disabled{opacity:.55;cursor:wait}button.danger,.error{color:var(--danger)}
+@media(prefers-color-scheme:dark){button.primary{color:#15231a}}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+label{display:block;margin:.8rem 0 .25rem}input{width:100%;margin-bottom:.75rem}
+.actions{margin:.75rem 0}.divider{border-top:1px solid var(--line);padding-top:1rem;margin-top:1.25rem}
+#notice:empty,#message:empty,[hidden]{display:none!important}.error,#notice{border-inline-start:3px solid currentColor;padding-inline-start:.75rem}
+ul{list-style:none;padding:0;margin:0}li{border-top:1px solid var(--line);padding:.75rem 0}.row .grow{flex:1}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:.35rem 1rem;margin:0 0 1.25rem}dt{color:var(--sub)}dd{margin:0}
+details{margin:.75rem 0}summary{cursor:pointer}
+{{.CSS}}
+</style>
+</head>
+<body>
+<main data-return-url="{{.ReturnURL}}">
+<header><strong>{{.ApplicationName}}</strong><a id="return" href="{{.ReturnURL}}" hidden>{{if .ReturnLabel}}{{.ReturnLabel}}{{else}}{{tr .Translations "Back to app"}}{{end}}</a></header>
+<div class="card">
+{{if .CallbackMessage}}<p class="error" role="alert">{{.CallbackMessage}}</p>{{end}}
+<p id="notice" role="status" hidden>{{if .SignedOut}}{{tr .Translations "You have signed out."}}{{end}}</p>
+<p id="message" class="error" role="alert"></p>
+
+<section id="setup" hidden>
+<h1>{{tr .Translations "Set up your first administrator"}}</h1>
+<label for="name">{{tr .Translations "Your name"}}</label><input id="name" autocomplete="name">
+<label for="code">{{tr .Translations "Setup code"}}</label><input id="code" autocomplete="one-time-code">
+<button id="register" class="primary">{{tr .Translations "Create account and passkey"}}</button>
+<button id="openIDConnect" class="primary">{{tr .Translations "Continue with OpenID Connect"}}</button>
+</section>
+<section id="login" hidden>
+<h1>{{tr .Translations "Sign in"}}</h1>
+<button id="loginPasskey" class="primary">{{tr .Translations "Sign in with passkey"}}</button>
+<button id="loginOpenIDConnect" class="primary">{{tr .Translations "Sign in with OpenID Connect"}}</button>
+<p id="signupInfo" hidden>{{tr .Translations "Your account is created the first time you sign in."}}</p>
+<div id="linkControls" class="divider" hidden>
+<p>{{tr .Translations "Already have an account with a passkey?"}}</p>
+<button id="linkAccount">{{tr .Translations "Link an existing account"}}</button>
+</div>
+<details id="inviteControls" hidden>
+<summary>{{tr .Translations "Enter an invitation code"}}</summary>
+<label for="manualInvite">{{tr .Translations "Invitation code"}}</label><input id="manualInvite" autocomplete="one-time-code">
+<button id="showInvite">{{tr .Translations "Continue"}}</button>
+</details>
+</section>
+<section id="invitation" hidden>
+<h1>{{tr .Translations "Accept invitation"}}</h1>
+<button id="acceptInvite" class="primary">{{tr .Translations "Create account and passkey"}}</button>
+<button id="acceptOpenIDConnect" class="primary">{{tr .Translations "Register with OpenID Connect"}}</button>
+<div class="actions"><a href="/auth">{{tr .Translations "Back to sign-in"}}</a></div>
+</section>
+<section id="linkPasskey" hidden>
+<h1>{{tr .Translations "Link an existing account"}}</h1>
+<p>{{tr .Translations "Use the passkey for your existing account to link it to the identity you just signed in with."}}</p>
+<div class="actions"><button id="confirmLink" class="primary">{{tr .Translations "Verify existing passkey"}}</button><button id="cancelLink">{{tr .Translations "Cancel linking"}}</button></div>
+</section>
+<section id="account" hidden>
+<h1>{{tr .Translations "My account"}}</h1>
+<h2 id="accountName"></h2>
+<dl><dt>{{tr .Translations "Role"}}</dt><dd id="accountRole"></dd><dt>{{tr .Translations "Sign-in method"}}</dt><dd id="accountMethod"></dd></dl>
+<div class="actions">
+<button id="addPasskey" hidden>{{tr .Translations "Add another passkey"}}</button>
+<a id="manageUsers" href="/auth?view=users" hidden>{{tr .Translations "Manage users"}}</a>
+<button id="logout">{{tr .Translations "Sign out"}}</button>
+</div>
+</section>
+<section id="admin" hidden>
+<h1>{{tr .Translations "Manage users"}}</h1>
+<p><a href="/auth">{{tr .Translations "Back to my account"}}</a></p>
+<p id="userListError" class="error" role="alert" hidden>{{tr .Translations "The user list could not be loaded."}} <button id="retryUsers">{{tr .Translations "Try again"}}</button></p>
+<ul id="users"></ul>
+<div id="activeInvitations" class="divider" hidden>
+<h2>{{tr .Translations "Active invitations"}}</h2>
+<p id="inviteListStatus" class="muted" role="status"></p>
+<ul id="inviteList"></ul>
+</div>
+<details id="inviteAdmin" class="divider" hidden>
+<summary>{{tr .Translations "Create invitation"}}</summary>
+<label for="inviteName">{{tr .Translations "Invitee name"}}</label><input id="inviteName" autocomplete="off">
+<label for="inviteDays">{{tr .Translations "Valid for (days)"}}</label><input id="inviteDays" type="number" min="1" max="30" value="7">
+<div class="actions"><button id="makeInvite" class="primary">{{tr .Translations "Create invitation"}}</button></div>
+<div id="newInvite" hidden>
+<label for="inviteResult">{{tr .Translations "Invitation link"}}</label><input id="inviteResult" readonly>
+<button id="copyInvite">{{tr .Translations "Copy invitation link"}}</button>
+</div>
+</details>
+</section>
+{{if .HelpURL}}<p class="divider"><a href="{{.HelpURL}}">{{tr .Translations "Help"}}</a></p>{{end}}
+</div>
+</main>
+<script>
+const translations = {{.Translations}};
+const tr = text => translations && Object.hasOwn(translations, text) ? translations[text] : text;
+const $ = id => document.getElementById(id);
+const show = (id, visible = true) => { $(id).hidden = !visible; };
+const params = new URLSearchParams(location.search);
+const home = document.querySelector('main').dataset.returnUrl;
+const message = text => { $('message').textContent = text; };
+const notice = text => { $('notice').textContent = text; show('notice', !!text); };
+const goHome = () => location.assign(home);
+
+function showError(error) {
+  if (error.name === 'NotAllowedError') {
+    message(tr('Passkey verification was cancelled or timed out. Try again.'));
+  } else if (error instanceof DOMException || error instanceof TypeError) {
+    message(tr('Request failed'));
+  } else {
+    message(error.message);
+  }
+}
+
+async function clearOfflineState() {
+  if (navigator.serviceWorker?.controller) {
+    const channel = new MessageChannel();
+    await new Promise(resolve => {
+      const timeout = setTimeout(resolve, 1000);
+      channel.port1.onmessage = () => { clearTimeout(timeout); resolve(); };
+      navigator.serviceWorker.controller.postMessage({type:'clear'}, [channel.port2]);
+    });
+  }
+  if ('serviceWorker' in navigator) {
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(registrations.map(registration => registration.unregister()));
+  }
+  if ('caches' in window) {
+    await Promise.all((await caches.keys()).map(key => caches.delete(key)));
+  }
+}
+
+async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
+  const request = {method, credentials:'same-origin'};
+  if (body !== undefined) {
+    request.headers = {'Content-Type':'application/json'};
+    request.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, request);
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(tr(payload.error || 'Request failed'));
+  return payload;
+}
+
+const decode = value => Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/')), ch => ch.charCodeAt(0));
+const encode = value => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
+function credentialOptions({publicKey}) {
+  publicKey.challenge = decode(publicKey.challenge);
+  if (publicKey.user) publicKey.user.id = decode(publicKey.user.id);
+  for (const credential of publicKey.excludeCredentials || []) credential.id = decode(credential.id);
+  for (const credential of publicKey.allowCredentials || []) credential.id = decode(credential.id);
+  return publicKey;
+}
+function credentialJSON(credential) {
+  const response = {clientDataJSON:encode(credential.response.clientDataJSON)};
+  for (const field of ['attestationObject','authenticatorData','signature','userHandle']) {
+    if (credential.response[field]) response[field] = encode(credential.response[field]);
+  }
+  return {id:credential.id, rawId:encode(credential.rawId), type:credential.type, response,
+    clientExtensionResults:credential.getClientExtensionResults()};
+}
+async function passkey(begin, finish, body = {}, create = false) {
+  const start = await api(begin, body);
+  const options = {publicKey:credentialOptions(start.options)};
+  const credential = create ? await navigator.credentials.create(options) : await navigator.credentials.get(options);
+  return api(finish, {ceremonyId:start.ceremonyId, response:credentialJSON(credential)});
+}
+async function openIDConnect(body = {}) {
+  location.assign((await api('/auth/openidconnect/start', body)).url);
+}
+
+let invite = params.get('invite') || '';
+let currentUser;
+let automaticSignup = false;
+let canListInvitations = false;
+function screen(selected) {
+  for (const id of ['setup','login','invitation','linkPasskey','account','admin']) show(id, id === selected);
+}
+async function refresh() {
+  const status = await api('/auth/status');
+  if (status.mode === 'none') { goHome(); return; }
+  const oidc = status.mode === 'openidconnect';
+  automaticSignup = oidc && status.invitationsDisabled;
+  canListInvitations = !automaticSignup && status.canListInvitations;
+  show('openIDConnect', oidc);
+  show('register', !oidc);
+  show('loginOpenIDConnect', oidc);
+  show('loginPasskey', !oidc);
+  show('signupInfo', automaticSignup);
+  show('linkControls', oidc && status.canLinkAccount);
+  show('inviteControls', !automaticSignup);
+  show('acceptOpenIDConnect', oidc);
+  show('acceptInvite', !oidc);
+  show('inviteAdmin', !automaticSignup);
+  if (oidc && status.linkPending) { screen('linkPasskey'); return; }
+  if (status.authenticated) {
+    currentUser = await api('/auth/me');
+    show('return');
+    if (currentUser.role === 'admin' && params.get('view') === 'users') {
+      screen('admin');
+      await Promise.all([loadUsers(), loadInvitations()]);
+      return;
+    }
+    $('accountName').textContent = currentUser.name;
+    $('accountRole').textContent = tr(currentUser.role);
+    $('accountMethod').textContent = oidc ? 'OpenID Connect' : tr('Passkey');
+    show('manageUsers', currentUser.role === 'admin');
+    show('addPasskey', !oidc);
+    screen('account');
+    return;
+  }
+  if (params.get('signedout') === '1') {
+    show('notice');
+    history.replaceState(null, '', '/auth');
+  }
+  if (status.firstUser) { screen('setup'); return; }
+  screen(invite && !automaticSignup ? 'invitation' : 'login');
+}
+
+function action(button, handler) {
+  button.onclick = async () => {
+    message('');
+    button.disabled = true;
+    try { await handler(); }
+    catch (error) { showError(error); }
+    finally { button.disabled = false; }
+  };
+}
+async function loadUsers() {
+  show('userListError', false);
+  try {
+    const users = await api('/auth/users');
+    $('users').replaceChildren(...users.map(userRow));
+  } catch {
+    show('userListError');
+  }
+}
+async function loadInvitations() {
+  show('activeInvitations', canListInvitations);
+  if (!canListInvitations) return;
+  try {
+    const invitations = await api('/auth/invitations');
+    $('inviteList').replaceChildren(...invitations.map(invite => {
+      const row = document.createElement('li');
+      const expiry = new Intl.DateTimeFormat(document.documentElement.lang, {dateStyle:'medium', timeStyle:'short'});
+      row.textContent = invite.name + ' · ' + expiry.format(new Date(invite.expiresAt));
+      return row;
+    }));
+    $('inviteListStatus').textContent = invitations.length ? '' : tr('No active invitations.');
+  } catch {
+    $('inviteListStatus').textContent = tr('The invitations could not be loaded.');
+  }
+}
+function userRow(user) {
+  const row = document.createElement('li');
+  row.className = 'row';
+  const displayName = document.createElement('span');
+  displayName.className = 'grow';
+  displayName.textContent = user.id === currentUser.id ? user.name + ' (' + tr('you') + ')' : user.name;
+  const role = document.createElement('select');
+  role.setAttribute('aria-label', tr('Role') + ' · ' + user.name);
+  for (const name of ['member','admin']) role.add(new Option(tr(name),name,false,name === user.role));
+  const remove = document.createElement('button');
+  remove.className = 'danger';
+  remove.textContent = tr('Remove');
+  const endpoint = '/auth/users/' + encodeURIComponent(user.id);
+  const save = document.createElement('button');
+  save.textContent = tr('Save role');
+  save.hidden = true;
+  role.onchange = () => { save.hidden = role.value === user.role; };
+  action(save, async () => {
+    await api(endpoint + '/role', {role:role.value}, 'PUT');
+    notice(tr('Role updated.'));
+    await refresh();
+  });
+  action(remove, async () => {
+    const prompt = automaticSignup ? 'Remove {name}? They can sign up again if eligible.' : 'Remove {name} and revoke their access?';
+    if (confirm(tr(prompt).replace('{name}', () => user.name))) {
+      await api(endpoint, undefined, 'DELETE');
+      await loadUsers();
+    }
+  });
+  row.append(displayName, role, save);
+  if (user.id !== currentUser.id) row.append(remove);
+  return row;
+}
+const setup = () => ({name:$('name').value.trim(), code:$('code').value});
+action($('register'), async () => { await passkey('/auth/bootstrap/begin','/auth/bootstrap/finish', setup(), true); goHome(); });
+action($('openIDConnect'), () => openIDConnect(setup()));
+action($('loginPasskey'), async () => { await passkey('/auth/login/begin','/auth/login/finish'); goHome(); });
+action($('loginOpenIDConnect'), () => openIDConnect());
+action($('showInvite'), () => {
+  invite = $('manualInvite').value.trim();
+  if (!invite) throw Error(tr('Enter an invitation code'));
+  screen('invitation');
+});
+action($('acceptInvite'), async () => { await passkey('/auth/invitations/register/begin','/auth/invitations/register/finish', {code:invite}, true); goHome(); });
+action($('acceptOpenIDConnect'), () => openIDConnect({code:invite}));
+action($('linkAccount'), () => openIDConnect({linkAccount:true}));
+action($('confirmLink'), async () => { await passkey('/auth/openidconnect/link/begin','/auth/openidconnect/link/finish'); notice(tr('Your existing account was linked.')); await refresh(); });
+action($('cancelLink'), async () => { await api('/auth/openidconnect/link/cancel', {}); location.replace('/auth'); });
+action($('addPasskey'), async () => { await passkey('/auth/passkeys/begin','/auth/passkeys/finish', {}, true); notice(tr('Passkey added')); });
+action($('logout'), async () => { await api('/auth/logout', {}); location.replace('/auth?signedout=1'); });
+action($('retryUsers'), loadUsers);
+action($('makeInvite'), async () => {
+  const result = await api('/auth/invitations', {name:$('inviteName').value.trim(), days:$('inviteDays').valueAsNumber || 7});
+  const link = new URL('/auth', location.origin);
+  link.searchParams.set('invite', result.code);
+  $('inviteResult').value = link.href;
+  show('newInvite');
+  await loadInvitations();
+});
+action($('copyInvite'), async () => {
+  $('inviteResult').select();
+  await navigator.clipboard.writeText($('inviteResult').value);
+  notice(tr('Invitation link copied.'));
+});
+
+clearOfflineState().catch(() => {}).then(refresh).catch(showError);
+</script></body></html>

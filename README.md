@@ -52,7 +52,9 @@ Set `OIDCAccess` to `invite` for administrator-controlled enrollment, `all` for 
 
 When groups are configured, AuthKit requests the `groups` scope and requires an exact, case-sensitive match with any allowed group in the verified ID token. Group membership is checked before creating an account or session and is rechecked at each sign-in. The built-in UI supports English and German and uses the request’s `Accept-Language` header.
 
-Mount `provider.Handler()` under `/auth/`. The built-in endpoints expose status, passkey or OpenID Connect flows, logout, current user, invitation creation, and user administration. `UIHandler` is a functional reference UI that calls this API; use it as-is for basic applications, customize its branding, or write an app-specific frontend that calls the same endpoints. It deliberately contains no application navigation or domain-specific permission assumptions.
+To enable account linking, configure `RPID` and `Origins` to match the existing passkeys and use an `OIDCLinkStore` such as `SQLiteStore`. Users select **Link an existing account**, complete OpenID Connect sign-in under the configured group policy, and verify the existing passkey. The verified issuer identity is linked to the account that owns the passkey. Linking supports one identity per issuer and local account, and the same issuer identity cannot be linked to two accounts. Existing unrestricted OpenID Connect sessions require a fresh sign-in after updating to the version that enables account linking.
+
+Mount `provider.Handler()` under `/auth/`. The built-in endpoints expose status, passkey or OpenID Connect flows, logout, current user, invitation creation, and user administration. `UIHandler` is a functional reference UI that calls this API; use it as-is, customize its branding and return link with `UIConfig.ReturnURL` and `ReturnLabel`, or write an app-specific frontend that calls the same endpoints. Set `Config.ReturnURL` to the same local path to control the OpenID Connect success redirect. Both URLs default to `/`. If your store implements `InvitationLister`, administrators can view the names and expiry dates of active invitations. The shareable link is shown when an invitation is created. It deliberately contains no application navigation or domain-specific permission assumptions.
 
 The package's in-memory WebAuthn and OIDC ceremony state is short-lived and single-process. Run one application instance behind the reverse proxy unless a future shared ceremony store is implemented. Passkey sessions default to 30 days; OpenID Connect sessions default to 24 hours. These are local app sessions, so disabling an account at the issuer does not immediately revoke an existing application session. An administrator can revoke it by removing the local user. HTTPS is required for passkeys outside localhost. Keep secure cookies enabled on public deployments.
 
@@ -61,9 +63,3 @@ The package's in-memory WebAuthn and OIDC ceremony state is short-lived and sing
 Run `go get github.com/malwikl/authkit@v0.3.1` in your application and import `github.com/malwikl/authkit`.
 
 During joint development, a local Go workspace can include both the application and AuthKit. CI can use `GOWORK=off` to verify that the application builds against the released module.
-
-### Release vulnerability checks
-
-Run **Publish AuthKit release** from the `main` branch in GitHub Actions to test and scan the selected commit before creating the module tag. The automatic Grype gate blocks High and Critical vulnerabilities with a known fix. GitHub Actions retains the full report and a separate list of findings without a known fix.
-
-Review unpatched findings before releasing. To block a release on a known unpatched vulnerability, add its CVE or GHSA ID to the repository Actions variable `BLOCKED_UNPATCHED_CVES`. Use spaces or commas to separate multiple IDs.

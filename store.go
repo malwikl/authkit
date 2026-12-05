@@ -72,3 +72,9 @@ func HashSecret(value string) string {
 	hash := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(hash[:])
 }
+
+// InvitationLister optionally exposes active invitations to administrators.
+// It returns metadata only. Invitation secrets are never persisted.
+type InvitationLister interface {
+	ListActiveInvitations(context.Context) ([]Invitation, error)
+}
