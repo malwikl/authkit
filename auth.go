@@ -3,8 +3,11 @@ package authkit
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -61,6 +64,7 @@ type Config struct {
 	OIDCClientID       string
 	OIDCSecret         string
 	OIDCRedirect       string
+	ReturnURL          string
 	OIDCRequiredGroups []string
 	OIDCAccess         string
 	CeremonyTTL        time.Duration
@@ -135,3 +139,51 @@ func (noneProvider) Handler() http.Handler {
 }
 func (noneProvider) User(*http.Request) (*User, error)      { return nil, nil }
 func (noneProvider) Require(next http.Handler) http.Handler { return next }
+
+// Same-origin GET requests can omit Origin. State-changing requests still
+// require an explicit origin from the configured allowlist.
+func authOriginAllowed(r *http.Request, origins []string) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		site := r.Header.Get("Sec-Fetch-Site")
+		return r.Method == http.MethodGet && (site == "" || site == "same-origin")
+	}
+	for _, expected := range origins {
+		if subtle.ConstantTimeCompare([]byte(origin), []byte(expected)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// localReturnURL limits navigation to an absolute path within the application.
+func localReturnURL(value string) string {
+	target, err := url.Parse(value)
+	if err != nil || target.IsAbs() || target.Host != "" ||
+		!strings.HasPrefix(target.Path, "/") || strings.HasPrefix(target.Path, "//") ||
+		strings.Contains(target.Path, "\\") {
+		return "/"
+	}
+	return target.String()
+}
+
+func listActiveInvitations(w http.ResponseWriter, r *http.Request, user *User, store InvitationLister) {
+	if user == nil || user.Role != "admin" {
+		writeFailure(w, http.StatusForbidden, "Administrator access is required")
+		return
+	}
+	invitations, err := store.ListActiveInvitations(r.Context())
+	if err != nil {
+		writeFailure(w, http.StatusInternalServerError, "The invitations could not be loaded.")
+		return
+	}
+	type activeInvitation struct {
+		Name      string    `json:"name"`
+		ExpiresAt time.Time `json:"expiresAt"`
+	}
+	result := make([]activeInvitation, 0, len(invitations))
+	for _, invite := range invitations {
+		result = append(result, activeInvitation{Name: invite.Name, ExpiresAt: invite.ExpiresAt})
+	}
+	writeJSON(w, http.StatusOK, result)
+}

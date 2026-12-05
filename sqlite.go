@@ -129,6 +129,53 @@ func (s *SQLiteStore) UserByIdentity(ctx context.Context, provider, subject stri
 	return user, err
 }
 
+func (s *SQLiteStore) LinkOIDCIdentity(ctx context.Context, userID, provider, subject string, credential webauthn.Credential) error {
+	if userID == "" || provider == "" || subject == "" || len(credential.ID) == 0 {
+		return errors.New("authkit: incomplete account link")
+	}
+	encoded, err := json.Marshal(credential)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Recheck ownership inside the write transaction in case the passkey was
+	// removed after verification.
+	result, err := tx.ExecContext(ctx, `UPDATE auth_credentials SET credential_json = ?
+		WHERE user_id = ? AND credential_id = ? AND EXISTS (SELECT 1 FROM auth_users WHERE id = ?)`,
+		encoded, userID, base64.RawURLEncoding.EncodeToString(credential.ID), userID)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return errors.New("authkit: passkey not found for user")
+	}
+	result, err = tx.ExecContext(ctx, `INSERT INTO auth_identities (provider, subject, user_id)
+		SELECT ?, ?, ? WHERE NOT EXISTS (
+			SELECT 1 FROM auth_identities WHERE user_id = ? AND provider = ?
+		)
+		ON CONFLICT (provider, subject) DO NOTHING`, provider, subject, userID, userID, provider)
+	if err != nil {
+		return err
+	}
+	rows, err = result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return ErrOIDCIdentityAlreadyLinked
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteStore) CreateFirstUser(ctx context.Context, user *User) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -265,6 +312,26 @@ func (s *SQLiteStore) PutCredential(ctx context.Context, userID string, credenti
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *SQLiteStore) ListActiveInvitations(ctx context.Context) ([]Invitation, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT name, expires_at FROM auth_invitations
+		WHERE expires_at > ? ORDER BY expires_at, name`, time.Now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	invitations := make([]Invitation, 0)
+	for rows.Next() {
+		var invite Invitation
+		var expires int64
+		if err := rows.Scan(&invite.Name, &expires); err != nil {
+			return nil, err
+		}
+		invite.ExpiresAt = time.Unix(expires, 0)
+		invitations = append(invitations, invite)
+	}
+	return invitations, rows.Err()
 }
 
 func (s *SQLiteStore) InvitationByHash(ctx context.Context, hash string) (*Invitation, error) {
