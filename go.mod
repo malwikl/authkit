@@ -19,7 +19,8 @@ require (
 	github.com/philhofer/fwd v1.2.1 // indirect
 	github.com/tinylib/msgp v1.6.5 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/mod v0.40.0 // indirect; minimum patched version for the module graph
+	golang.org/x/net v0.64.0 // indirect; minimum patched version for the module graph
 	golang.org/x/sys v0.50.0 // indirect
 )
